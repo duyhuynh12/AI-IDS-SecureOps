@@ -22,6 +22,7 @@ DB_PATH = os.path.join(BASE_DIR, 'backend', 'ids_logs.db') if os.path.exists(os.
 MODEL_PATH = os.path.join(BASE_DIR, 'backend', 'RF_IDS_Multi.pkl') if os.path.exists(os.path.join(BASE_DIR, 'backend', 'RF_IDS_Multi.pkl')) else os.path.join(BASE_DIR, 'RF_IDS_Multi.pkl')
 MAX_DB_RECORDS = 20000
 MAX_FLOWS = 5000
+BENIGN_UDP_PORTS = {53, 67, 68, 123, 137, 138, 443, 1900, 5353, 5355}
 
 print(Fore.CYAN + Style.BRIGHT + "=" * 65)
 print(Fore.CYAN + Style.BRIGHT + "🛡️ HỆ THỐNG PHÒNG THỦ AI-IDS (CORE ENGINE) 🛡️")
@@ -76,6 +77,11 @@ LABELS_MULTI = {
     0: 'SẠCH (BENIGN)', 1: 'SYN FLOOD', 2: 'UDP FLOOD',
     3: 'MSSQL AMPLIFICATION', 4: 'LDAP AMPLIFICATION'
 }
+LOCAL_IPS = {
+    getattr(i, 'ip', '')
+    for i in get_working_ifaces()
+    if getattr(i, 'ip', '') and getattr(i, 'ip', '') != '127.0.0.1'
+}
 attack_counter = 0
 
 
@@ -90,6 +96,10 @@ def process_packet(packet):
 
         src_ip = packet[IP].src
         dst_ip = packet[IP].dst
+
+        if src_ip in LOCAL_IPS and dst_ip not in LOCAL_IPS and dst_ip != '127.0.0.1':
+            return
+
         protocol = packet[IP].proto
 
         if packet.haslayer(TCP):
@@ -123,6 +133,17 @@ def process_packet(packet):
             urg = 1 if 'U' in flags else 0
 
         prediction = predict_cached(protocol, min_len, max_len, mean_len, var_len, fin, rst, psh, ack, urg)
+
+        if prediction != 0:
+            if prediction == 1 and (protocol != 6 or psh == 1):
+                prediction = 0
+            elif prediction in (2, 3, 4) and protocol != 17:
+                prediction = 0
+            elif prediction in (2, 3, 4) and packet.haslayer(UDP):
+                sport = packet[UDP].sport
+                dport = packet[UDP].dport
+                if (sport in BENIGN_UDP_PORTS or dport in BENIGN_UDP_PORTS) and sport not in (1434, 389) and dport != 80:
+                    prediction = 0
 
         if prediction != 0:
             attack_counter += 1

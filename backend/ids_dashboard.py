@@ -85,10 +85,14 @@ def get_db_stats():
 
 def clear_all_logs():
     try:
-        conn = sqlite3.connect(DB_PATH, timeout=10)
+        conn = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
         conn.execute("DELETE FROM attack_logs;")
-        conn.commit()
+        conn.execute("DELETE FROM sqlite_sequence WHERE name='attack_logs';")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        try:
+            conn.execute("VACUUM;")
+        except Exception:
+            pass
         conn.close()
         return True
     except Exception:
@@ -132,12 +136,28 @@ with st.sidebar:
     st.caption("🟢 Trạng thái: Lắng nghe Real-time")
     st.caption(f" Tự động xoay vòng: Tối đa {MAX_DB_RECORDS:,} dòng")
 
-    if st.button(" Xóa toàn bộ Log (Reset DB)", use_container_width=True):
-        if clear_all_logs():
-            st.toast("Đã xóa toàn bộ dữ liệu log tấn công!", icon="✅")
+    if "confirm_delete_db" not in st.session_state:
+        st.session_state.confirm_delete_db = False
+
+    if not st.session_state.confirm_delete_db:
+        if st.button(" Xóa toàn bộ Log (Reset DB)", use_container_width=True):
+            st.session_state.confirm_delete_db = True
             st.rerun()
-        else:
-            st.error("Không thể xóa Database lúc này.")
+    else:
+        st.warning("⚠️ **Cảnh báo:** Hành động này sẽ xóa vĩnh viễn toàn bộ bằng chứng nhật ký tấn công! Bạn có chắc chắn muốn tiếp tục?")
+        col_c1, col_c2 = st.columns(2)
+        with col_c1:
+            if st.button("✅ Xác nhận", type="primary", use_container_width=True):
+                if clear_all_logs():
+                    st.session_state.confirm_delete_db = False
+                    st.toast("Đã xóa toàn bộ dữ liệu log tấn công!", icon="✅")
+                    st.rerun()
+                else:
+                    st.error("Không thể xóa Database lúc này.")
+        with col_c2:
+            if st.button("❌ Hủy bỏ", use_container_width=True):
+                st.session_state.confirm_delete_db = False
+                st.rerun()
 
 
 # ==========================================
@@ -250,7 +270,7 @@ elif menu_selection == "Điều Tra":
     # ------------------------------------------------
     # TRANG 3: ĐIỀU TRA & TRUY VẾT KẺ TẤN CÔNG (THREAT HUNTING)
     # ------------------------------------------------
-    st.markdown("###  Trung Tâm Điều Tra & Truy Vết IP (Threat Hunting)")
+    st.markdown("###  Trung Tâm Điều Tra & Truy Vết IP ")
     st.markdown("Phân tích hành vi, xếp hạng các nguồn phát tán DDoS và lập hồ sơ chi tiết từng IP tấn công.")
 
     df = load_data(limit=MAX_DB_RECORDS)
@@ -354,7 +374,7 @@ elif menu_selection == "Báo Cáo":
     # ------------------------------------------------
     # TRANG 4: BÁO CÁO & XUẤT DỮ LIỆU SOC (INCIDENT REPORTING)
     # ------------------------------------------------
-    st.markdown("###  Trung Tâm Báo Cáo & Xuất Dữ Liệu SOC (SOC Reporting)")
+    st.markdown("###  Trung Tâm Báo Cáo & Xuất Dữ Liệu SOC")
     st.markdown("Tổng hợp số liệu thống kê sự cố an ninh mạng và trích xuất báo cáo (CSV / JSON / Markdown).")
 
     df = load_data(limit=MAX_DB_RECORDS)
