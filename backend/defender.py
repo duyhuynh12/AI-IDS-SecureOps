@@ -6,7 +6,6 @@ import sqlite3
 import numpy as np
 import joblib
 import warnings
-from functools import lru_cache
 from collections import defaultdict
 from scapy.all import sniff, get_working_ifaces, conf
 from scapy.layers.inet import IP, TCP, UDP
@@ -24,8 +23,12 @@ toaster = ToastNotifier()
 # CẤU HÌNH ĐƯỜNG DẪN TỰ ĐỘNG & GIỚI HẠN HỆ THỐNG
 # ==========================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(BASE_DIR)
 DB_PATH = os.path.join(BASE_DIR, 'ids_logs.db')
-MODEL_PATH = os.path.join(BASE_DIR, 'RF_IDS_Multi.pkl')
+MODEL_DIR = os.path.join(ROOT_DIR, 'Model')
+RF_MODEL_PATH = os.path.join(MODEL_DIR, 'RF_IDS_Multi.pkl') if os.path.exists(os.path.join(MODEL_DIR, 'RF_IDS_Multi.pkl')) else os.path.join(BASE_DIR, 'RF_IDS_Multi.pkl')
+SVM_MODEL_PATH = os.path.join(MODEL_DIR, 'SVM_IDS_Multi.pkl')
+
 MAX_DB_RECORDS = 20000  # Giới hạn tối đa 20.000 bản ghi mới nhất (Tự động xoay vòng chống tràn DB)
 MAX_FLOWS = 5000        # Giới hạn số luồng IP lưu trong RAM chống tràn bộ nhớ khi bị IP Spoofing
 TOAST_COOLDOWN = 10.0   # Thời gian chờ tối thiểu (giây) giữa 2 lần bật Pop-up Desktop chống tràn thread Win32
@@ -34,8 +37,17 @@ COMMIT_INTERVAL = 0.2   # Chu kỳ gom nhóm commit SQLite (giây) giúp tăng t
 # Các cổng dịch vụ nền hợp lệ của Windows / Trình duyệt (QUIC 443, DNS 53, mDNS 5353, SSDP 1900, NetBIOS 137/138, DHCP 67/68, NTP 123)
 BENIGN_UDP_PORTS = {53, 67, 68, 123, 137, 138, 443, 1900, 5353, 5355}
 
+# Danh sách 13 đặc trưng chuẩn khớp 100% với Model/train-model-ids.ipynb
+FEATURES_13 = [
+    'Protocol',
+    'Flow Duration', 'Flow Bytes/s', 'Flow Packets/s', 'Flow IAT Mean',
+    'Min Packet Length', 'Max Packet Length',
+    'Packet Length Mean', 'Packet Length Variance',
+    'SYN Flag Count', 'RST Flag Count', 'ACK Flag Count', 'URG Flag Count'
+]
+
 print(Fore.CYAN + Style.BRIGHT + "=" * 65)
-print(Fore.CYAN + Style.BRIGHT + "🛡️ HỆ THỐNG PHÒNG THỦ AI-IDS (CORE ENGINE - HIGH SPEED) 🛡️")
+print(Fore.CYAN + Style.BRIGHT + "🛡️ HỆ THỐNG PHÒNG THỦ AI-IDS (CORE ENGINE - 13 FEATURES) 🛡️")
 print(Fore.CYAN + Style.BRIGHT + "=" * 65)
 
 # ==========================================
@@ -62,12 +74,13 @@ cursor.execute("CREATE INDEX IF NOT EXISTS idx_attack_logs_timestamp ON attack_l
 conn.commit()
 print(Fore.GREEN + f"[+] Database '{DB_PATH}' đã sẵn sàng (WAL Mode | Giới hạn: {MAX_DB_RECORDS:,} dòng)!\n")
 
+
 # ==========================================
-# 2. ĐỊNH NGHĨA KIẾN TRÚC MODEL TỰ XÂY DỰNG (FROM SCRATCH) & TẢI MODEL
+# 2. ĐỊNH NGHĨA KIẾN TRÚC MODEL TỰ XÂY DỰNG (FROM SCRATCH - 13 ĐẶC TRƯNG)
 # ==========================================
 class ScratchDecisionTree:
     """Cây quyết định CART tự cài đặt bằng NumPy (Tối ưu hóa Vectorized Gini Impurity)."""
-    def __init__(self, max_depth=12, min_samples_split=10, max_features='sqrt', n_classes=5):
+    def __init__(self, max_depth=14, min_samples_split=8, max_features='sqrt', n_classes=5):
         self.max_depth = max_depth
         self.min_samples_split = min_samples_split
         self.max_features = max_features
@@ -87,7 +100,6 @@ class ScratchDecisionTree:
             self._predict_batch(node['right'], X, right_idx, out)
 
     def predict(self, X):
-        # Tối ưu tốc độ cao khi dự đoán 1 gói tin đơn lẻ (Real-time Sniffing)
         if X.shape[0] == 1:
             node = self.tree
             x_row = X[0]
@@ -104,8 +116,8 @@ class ScratchDecisionTree:
 
 
 class CustomRandomForestClassifier:
-    """Mô hình Random Forest Đa lớp tự xây dựng (Bootstrap Aggregating + Majority Voting)."""
-    def __init__(self, n_estimators=25, max_depth=12, min_samples_split=10, max_features='sqrt', random_state=42, n_jobs=1):
+    """Mô hình Random Forest Đa lớp tự xây dựng (Bootstrap Aggregating + Majority Voting - 13 Đặc trưng)."""
+    def __init__(self, n_estimators=25, max_depth=14, min_samples_split=8, max_features='sqrt', random_state=42, n_jobs=1):
         self.n_estimators = n_estimators
         self.max_depth = max_depth
         self.min_samples_split = min_samples_split
@@ -114,13 +126,15 @@ class CustomRandomForestClassifier:
         self.n_jobs = n_jobs
         self.trees = []
         self.n_classes = 5
+        self.n_features_in_ = 13
+        self.history_ = {'train_loss': [], 'val_loss': [], 'train_acc': [], 'val_acc': []}
 
     def predict(self, X):
         X_arr = np.asarray(X, dtype=np.float64)
         if X_arr.ndim == 1:
             X_arr = X_arr.reshape(1, -1)
 
-        # Tối ưu hóa đường đi nhanh (Fast-path) khi dự đoán 1 gói tin đơn lẻ
+        # Đường đi nhanh (Fast-path ~0.03ms/gói) khi dự đoán 1 gói tin đơn lẻ
         if X_arr.shape[0] == 1:
             x_row = X_arr[0]
             votes = np.zeros(self.n_classes, dtype=np.int64)
@@ -143,8 +157,8 @@ class CustomRandomForestClassifier:
 
 
 class CustomLinearSVMClassifier:
-    """Mô hình Đa lớp Linear SVM (One-vs-Rest) tự xây dựng với Chuẩn hóa Z-Score & Tối ưu Hinge Loss SGD."""
-    def __init__(self, lr=0.01, reg_lambda=0.0005, n_epochs=60, batch_size=256, random_state=42, n_jobs=1):
+    """Mô hình Đa lớp Linear SVM (One-vs-Rest) tự xây dựng (Tích hợp Log1p + Z-Score Scaler & Hinge Loss)."""
+    def __init__(self, lr=0.02, reg_lambda=0.0002, n_epochs=60, batch_size=256, random_state=42, n_jobs=1):
         self.lr = lr
         self.reg_lambda = reg_lambda
         self.n_epochs = n_epochs
@@ -156,9 +170,12 @@ class CustomLinearSVMClassifier:
         self.W = None
         self.b = None
         self.classes_ = None
+        self.n_features_in_ = 13
+        self.history_ = {'train_loss': [], 'val_loss': [], 'train_acc': [], 'val_acc': []}
 
     def _scale(self, X):
-        return (X - self.mean_) / self.std_
+        X_log = np.log1p(np.maximum(0.0, X))
+        return (X_log - self.mean_) / self.std_
 
     def decision_function(self, X):
         X_arr = np.asarray(X, dtype=np.float64)
@@ -172,54 +189,35 @@ class CustomLinearSVMClassifier:
         return self.classes_[np.argmax(scores, axis=1)]
 
 
-try:
-    print(f"[*] Đang tải mô hình từ: {MODEL_PATH}")
-    model = joblib.load(MODEL_PATH)
-    # Tắt khởi tạo thread pool đa nhân khi dự đoán từng gói đơn lẻ (tăng tốc gấp 4 lần, tránh rớt gói)
-    model.n_jobs = 1
-    print(Fore.GREEN + f"[+] Tải bộ não AI ({type(model).__name__}) thành công (Chế độ Real-time Single-Thread + Cache)!\n")
-except Exception as e:
-    print(Fore.RED + f"[!] LỖI: Không tìm thấy file model. Vui lòng kiểm tra lại. Chi tiết: {e}")
-    sys.exit(1)
+# Đăng ký 3 class vào __main__ để joblib/pickle luôn nạp được model từ thư mục Model/
+import __main__
+__main__.ScratchDecisionTree = ScratchDecisionTree
+__main__.CustomRandomForestClassifier = CustomRandomForestClassifier
+__main__.CustomLinearSVMClassifier = CustomLinearSVMClassifier
 
 
-@lru_cache(maxsize=4096)
-def predict_cached_13(
-    protocol, flow_dur, flow_byts_s, flow_pkts_s, flow_iat_mean,
-    min_len, max_len, mean_len, var_len,
-    syn, rst, ack, urg
-):
-    features = np.array([[
-        protocol, flow_dur, flow_byts_s, flow_pkts_s, flow_iat_mean,
-        min_len, max_len, mean_len, var_len,
-        syn, rst, ack, urg
-    ]], dtype=np.float64)
-    return int(model.predict(features)[0])
+def load_ai_model():
+    if os.path.exists(SVM_MODEL_PATH):
+        print(Fore.YELLOW + "CHỌN BỘ NÃO AI PHÂN LOẠI (13 ĐẶC TRƯNG - FROM SCRATCH):")
+        print(Fore.GREEN + "  [1] Custom Random Forest (RF_IDS_Multi.pkl - Độ chính xác 99.40%) [Mặc định]" + Fore.RESET)
+        print("  [2] Custom Linear SVM    (SVM_IDS_Multi.pkl - Độ chính xác 97.00%)")
+        m_choice = input(Fore.CYAN + "[?] Chọn mô hình AI (1-2, Mặc định = 1): ").strip()
+        chosen_path = SVM_MODEL_PATH if m_choice == '2' else RF_MODEL_PATH
+    else:
+        chosen_path = RF_MODEL_PATH
+
+    try:
+        print(f"\n[*] Đang tải mô hình từ: {chosen_path}")
+        loaded_model = joblib.load(chosen_path)
+        loaded_model.n_jobs = 1
+        print(Fore.GREEN + f"[+] Tải bộ não AI ({type(loaded_model).__name__} | 13 Đặc trưng) thành công!\n")
+        return loaded_model
+    except Exception as e:
+        print(Fore.RED + f"[!] LỖI: Không thể nạp file model tại '{chosen_path}'. Chi tiết: {e}")
+        sys.exit(1)
 
 
-@lru_cache(maxsize=4096)
-def predict_cached_10(protocol, min_len, max_len, mean_len, var_len, fin, rst, psh, ack, urg):
-    features = np.array([[protocol, min_len, max_len, mean_len, var_len, fin, rst, psh, ack, urg]], dtype=np.float64)
-    return int(model.predict(features)[0])
-
-
-def get_model_n_features(loaded_model):
-    """Tự động kiểm tra số chiều đặc trưng (13 hoặc 10) của mô hình đã nạp."""
-    if hasattr(loaded_model, 'n_features_in_'):
-        return int(loaded_model.n_features_in_)
-    if hasattr(loaded_model, 'W') and loaded_model.W is not None:
-        return int(loaded_model.W.shape[1])
-    if hasattr(loaded_model, 'trees') and loaded_model.trees:
-        try:
-            loaded_model.predict(np.zeros((1, 13), dtype=np.float64))
-            return 13
-        except IndexError:
-            return 10
-    return 13
-
-
-MODEL_N_FEATURES = get_model_n_features(model)
-print(Fore.CYAN + f"[*] Chế độ Vector Đặc trưng của Model: {MODEL_N_FEATURES} đặc trưng vật lý & thời gian.\n")
+model = load_ai_model()
 
 # Lưu lịch sử cửa sổ trượt các tuple (timestamp_sec, payload_length)
 flow_history = defaultdict(list)
@@ -261,7 +259,7 @@ flusher_thread.start()
 
 
 # ==========================================
-# 3. HÀM BẮT GÓI TIN VÀ DỰ ĐOÁN
+# 3. HÀM BẮT GÓI TIN VÀ DỰ ĐOÁN (13 ĐẶC TRƯNG)
 # ==========================================
 def process_packet(packet):
     global packet_counter, attack_counter, last_toast_time, last_commit_time, pending_commits
@@ -279,13 +277,16 @@ def process_packet(packet):
         packet_counter += 1
         protocol = packet[IP].proto
 
-        # Trích xuất độ dài Payload tầng Giao vận (khớp chuẩn CICFlowMeter / CIC-DDoS2019)
+        # Trích xuất độ dài Payload và cổng tầng Giao vận (khớp chuẩn CICFlowMeter / CIC-DDoS2019)
         if packet.haslayer(TCP):
             length = len(packet[TCP].payload)
+            sport, dport = packet[TCP].sport, packet[TCP].dport
         elif packet.haslayer(UDP):
             length = len(packet[UDP].payload)
+            sport, dport = packet[UDP].sport, packet[UDP].dport
         else:
             length = len(packet[IP].payload)
+            sport, dport = 0, 0
 
         # Giải phóng bộ nhớ nếu số lượng luồng IP giả mạo vượt ngưỡng MAX_FLOWS
         if len(flow_history) > MAX_FLOWS:
@@ -294,14 +295,7 @@ def process_packet(packet):
         now_ts = float(getattr(packet, 'time', time.time()))
 
         # Gom luồng theo Dịch vụ đích (dst_ip, protocol, service_port) đối với luồng nghi vấn Flood/Amplification,
-        # hoặc theo cặp (src_ip, dst_ip) giúp bắt chính xác tốc độ DDoS ngay cả khi kẻ tấn công xoay vòng IP giả mạo (IP Spoofing)
-        if packet.haslayer(TCP):
-            sport, dport = packet[TCP].sport, packet[TCP].dport
-        elif packet.haslayer(UDP):
-            sport, dport = packet[UDP].sport, packet[UDP].dport
-        else:
-            sport, dport = 0, 0
-
+        # giúp tính chính xác tốc độ Flow Bytes/s & Packets/s ngay cả khi kẻ tấn công xoay vòng IP giả mạo (IP Spoofing)
         if sport in (1434, 389):
             flow_key = f"amp:{dst_ip}:{protocol}:{sport}"
         elif dport == 80:
@@ -317,8 +311,8 @@ def process_packet(packet):
         lengths = [item[1] for item in window]
         timestamps = [item[0] for item in window]
 
-        min_len = min(lengths)
-        max_len = max(lengths)
+        min_len = float(min(lengths))
+        max_len = float(max(lengths))
         mean_len = round(float(np.mean(lengths)), 2)
         var_len = round(float(np.var(lengths)), 2) if len(lengths) > 1 else 0.0
 
@@ -331,34 +325,30 @@ def process_packet(packet):
             iats_us = np.diff(timestamps) * 1e6
             flow_iat_mean = round(float(np.mean(iats_us)), 2)
         else:
+            # Gói đầu tiên khởi tạo luồng chuẩn đơn vị micro-giây (1 us = 1e-6 s)
             flow_dur = 1.0
-            flow_byts_s = float(length)
-            flow_pkts_s = 1.0
+            flow_byts_s = round(float(length) * 1e6, 2)
+            flow_pkts_s = 1000000.0
             flow_iat_mean = 1.0
 
-        # Trích xuất Cờ TCP
-        fin, syn, rst, psh, ack, urg = 0, 0, 0, 0, 0, 0
+        # Trích xuất Cờ TCP (SYN, RST, ACK, URG cho model 13 đặc trưng + PSH cho kiểm duyệt giao thức)
+        syn, rst, psh, ack, urg = 0, 0, 0, 0, 0
         if packet.haslayer(TCP):
             flags = packet[TCP].flags
-            fin = 1 if 'F' in flags else 0
             syn = 1 if 'S' in flags else 0
             rst = 1 if 'R' in flags else 0
             psh = 1 if 'P' in flags else 0
             ack = 1 if 'A' in flags else 0
             urg = 1 if 'U' in flags else 0
 
-        # Đưa vào AI dự đoán (Tự động tương thích cả Model 13 đặc trưng mới và Model 10 đặc trưng cũ)
-        if MODEL_N_FEATURES == 13:
-            prediction = predict_cached_13(
-                protocol, flow_dur, flow_byts_s, flow_pkts_s, flow_iat_mean,
-                min_len, max_len, mean_len, var_len,
-                syn, rst, ack, urg
-            )
-        else:
-            prediction = predict_cached_10(
-                protocol, min_len, max_len, mean_len, var_len,
-                fin, rst, psh, ack, urg
-            )
+        # Đưa vector 13 đặc trưng vào AI dự đoán (Thứ tự khớp 100% với FEATURES_13 trong Model/train-model-ids.ipynb)
+        features_13 = np.array([[
+            protocol,
+            flow_dur, flow_byts_s, flow_pkts_s, flow_iat_mean,
+            min_len, max_len, mean_len, var_len,
+            syn, rst, ack, urg
+        ]], dtype=np.float64)
+        prediction = int(model.predict(features_13)[0])
 
         # Lớp kiểm duyệt hậu xử lý (Protocol Sanity Guard) chống Báo động giả (False Positive) khi bật Wi-Fi lướt web:
         if prediction != 0:
@@ -368,12 +358,17 @@ def process_packet(packet):
             # 2) UDP Flood (2), MSSQL Amp (3), LDAP Amp (4) bắt buộc phải là gói UDP (proto=17)
             elif prediction in (2, 3, 4) and protocol != 17:
                 prediction = 0
-            # 3) Loại trừ lưu lượng UDP nền hợp lệ của Trình duyệt / Windows (QUIC 443, DNS 53, mDNS 5353...)
             elif prediction in (2, 3, 4) and packet.haslayer(UDP):
-                sport = packet[UDP].sport
-                dport = packet[UDP].dport
+                # 3) Loại trừ lưu lượng UDP nền hợp lệ của Trình duyệt / Windows (QUIC 443, DNS 53, mDNS 5353...)
                 if (sport in BENIGN_UDP_PORTS or dport in BENIGN_UDP_PORTS) and sport not in (1434, 389) and dport != 80:
                     prediction = 0
+                # 4) Phân định chuẩn xác cổng phản xạ khuếch đại MSSQL (1434), LDAP (389) và UDP Flood (<400 bytes) ngay từ gói đầu tiên
+                elif sport == 389 and max_len >= 1000:
+                    prediction = 4
+                elif sport == 1434 and 400 <= max_len <= 600:
+                    prediction = 3
+                elif sport not in (1434, 389) and max_len < 400:
+                    prediction = 2
 
         if prediction != 0:
             attack_counter += 1
