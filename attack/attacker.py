@@ -22,6 +22,10 @@ PACKET_COUNT = 1000
 
 LOCAL_IPS = {getattr(i, 'ip', '') for i in get_working_ifaces() if getattr(i, 'ip', '')}
 IS_LOCAL_TARGET = TARGET_IP in ["127.0.0.1", "localhost"] or TARGET_IP in LOCAL_IPS
+LOOPBACK_IFACE = next(
+    (i for i in get_working_ifaces() if getattr(i, 'ip', '') == '127.0.0.1' or 'loopback' in i.description.lower()),
+    None
+)
 
 
 def select_outbound_iface(target_ip):
@@ -92,8 +96,10 @@ TARGET_MAC = resolve_target_mac(TARGET_IP, OUTBOUND_IFACE)
 
 
 def open_fast_socket():
-    """Mở sẵn 1 kết nối Socket Npcap duy nhất cho cả đợt bắn 1.000 gói (nhanh gấp 50 lần gọi sendp lẻ tẻ)."""
+    """Mở sẵn 1 kết nối Socket Npcap duy nhất trên đúng card Loopback (khi test Local) hoặc card LAN (khi test 2 máy)."""
     if IS_LOCAL_TARGET or OUTBOUND_IFACE is None:
+        if LOOPBACK_IFACE is not None:
+            return conf.L3socket(iface=LOOPBACK_IFACE), False
         return conf.L3socket(), False
     return conf.L2socket(iface=OUTBOUND_IFACE), True
 

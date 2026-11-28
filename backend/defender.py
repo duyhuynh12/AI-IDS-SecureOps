@@ -428,20 +428,40 @@ def select_interfaces():
     if not ifaces:
         return None
 
-    # Tìm card mạng chính đang có IP LAN/Wi-Fi để đánh dấu gợi ý
+    # Tìm chính xác Card Wi-Fi/LAN thật (bỏ qua VMware, Virtual, Bluetooth, Tailscale và IP 169.254.x.x không kết nối)
     lan_idx = 0
+    loop_idx = 0
     for idx, iface in enumerate(ifaces, start=1):
         ip_addr = getattr(iface, 'ip', '') or ''
         desc = iface.description.lower()
-        if ip_addr and ip_addr != '127.0.0.1' and ('wi-fi' in desc or 'wireless' in desc or 'ethernet' in desc or 'intel' in desc or 'realtek' in desc):
+        if ip_addr == '127.0.0.1' or 'loopback' in desc:
+            loop_idx = idx
+        elif (
+            ip_addr
+            and not ip_addr.startswith('169.254.')
+            and not any(k in desc for k in ('vmware', 'virtual', 'bluetooth', 'tailscale', 'loopback'))
+        ):
             lan_idx = idx
-            break
+
+    # Chế độ [0] chỉ gộp đúng Card LAN/Wi-Fi thật + Card Loopback (tránh bị kẹt bởi các card ảo Tailscale/Bluetooth ngắt kết nối)
+    smart_pair = []
+    if lan_idx > 0:
+        smart_pair.append(ifaces[lan_idx - 1])
+    if loop_idx > 0:
+        smart_pair.append(ifaces[loop_idx - 1])
+    if not smart_pair:
+        smart_pair = [ifaces[0]]
 
     print(Fore.YELLOW + "DANH SÁCH CARD MẠNG (NPCAP INTERFACES):")
-    print(Fore.GREEN + f"  [0] Tất cả các card mạng ({len(ifaces)} card - Bắt được cả Localhost 127.0.0.1 & LAN/Wi-Fi) [Mặc định]" + Fore.RESET)
+    print(Fore.GREEN + "  [0] Chế độ Kép Thông Minh: Card Wi-Fi/LAN chính + Card Loopback 127.0.0.1 [Mặc định]" + Fore.RESET)
     for idx, iface in enumerate(ifaces, start=1):
         ip_addr = getattr(iface, 'ip', '') or 'N/A'
-        hint = Fore.CYAN + " <-- [Card LAN/Wi-Fi chính khi test 2 máy]" + Fore.RESET if idx == lan_idx else ""
+        if idx == lan_idx:
+            hint = Fore.CYAN + " <-- [Card Wi-Fi/LAN chính khi test 2 máy]" + Fore.RESET
+        elif idx == loop_idx:
+            hint = Fore.MAGENTA + " <-- [Card Loopback khi test Local 127.0.0.1]" + Fore.RESET
+        else:
+            hint = ""
         print(f"  [{idx}] {iface.description} (IP: {ip_addr}){hint}")
 
     if len(ifaces) == 1 and "Loopback" in ifaces[0].description:
@@ -454,14 +474,21 @@ def select_interfaces():
         idx = int(choice)
         if 1 <= idx <= len(ifaces):
             return ifaces[idx - 1]
-    return ifaces if len(ifaces) > 1 else ifaces[0]
+    return smart_pair if len(smart_pair) > 1 else smart_pair[0]
 
 
 try:
     selected_iface = select_interfaces()
     # Loại trừ cổng 8501 của Streamlit Dashboard để không bắt nhầm lưu lượng tự làm mới giao diện Web
     BPF_FILTER = "(tcp or udp) and not port 8501"
-    iface_desc = getattr(selected_iface, 'description', f'Tất cả {len(selected_iface)} card mạng (Local + LAN/Wi-Fi)') if selected_iface else 'Mặc định'
+    if isinstance(selected_iface, list):
+        names = " + ".join(getattr(i, 'description', str(i)) for i in selected_iface)
+        iface_desc = f"Chế độ Kép ({names})"
+    elif selected_iface is not None:
+        iface_desc = getattr(selected_iface, 'description', str(selected_iface))
+    else:
+        iface_desc = "Mặc định"
+
     print(Fore.CYAN + f"\n[*] Đang giám sát tốc độ cao trên: {iface_desc}")
     print(Fore.CYAN + f"[*] Bộ lọc BPF: {BPF_FILTER}\n")
     if selected_iface:

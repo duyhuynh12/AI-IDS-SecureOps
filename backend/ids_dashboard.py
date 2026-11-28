@@ -135,7 +135,7 @@ def df_to_markdown(df):
 def format_elapsed_ago(target_ts, now_dt):
     diff_sec = max(0, int((now_dt - target_ts).total_seconds()))
     if diff_sec <= 10:
-        return f"🔥 ĐANG TẤN CÔNG ({diff_sec} giây trước)"
+        return f" ĐANG TẤN CÔNG ({diff_sec} giây trước)"
     if diff_sec < 60:
         return f"Vừa xong ({diff_sec} giây trước)"
     if diff_sec < 3600:
@@ -332,7 +332,7 @@ if menu_selection == "Bảng Điều Khiển":
                     st.plotly_chart(fig_line, use_container_width=True, key=f"line_{loop_id}")
 
             with c_chart2:
-                st.markdown("#### 🎯 Phân Bố Tỷ Lệ Vũ Khí")
+                st.markdown("#### 🎯 Phân Bố Tỷ Lệ Loại Tấn Công")
                 if df.empty:
                     fig_pie = go.Figure(
                         data=[go.Pie(labels=['Chưa có dữ liệu'], values=[1], hole=.6, marker_colors=['#333333'])])
