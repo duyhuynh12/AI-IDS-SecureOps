@@ -195,7 +195,7 @@ def compute_time_telemetry(df, now_dt):
 # 3. XÂY DỰNG SIDEBAR
 # ==========================================
 with st.sidebar:
-    st.markdown("## 🛡️ SecureOps\n<small>v1.3.0 - Phân hệ AI IDS (13 Features)</small>", unsafe_allow_html=True)
+    st.markdown("## 🛡️ SecureOps\n<small>v1.3.0 - Phân hệ AI IDS</small>", unsafe_allow_html=True)
     st.markdown("---")
 
     menu_selection = option_menu(
@@ -258,7 +258,7 @@ if menu_selection == "Bảng Điều Khiển":
                 <div class="top-bar">
                     <div> <b>Tình trạng hệ thống:</b> <span class="status-badge-green">HOẠT ĐỘNG TỐT</span> &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp; 
                      <b>Mức độ đe dọa:</b> {threat_html}</div>
-                    <div>🕒 <b>Giờ SOC:</b> {now_dt.strftime('%H:%M:%S - %d/%m/%Y')} &nbsp;&nbsp;|&nbsp;&nbsp; 📦 DB: {db_size_kb:,.1f} KB ({total_alerts:,}/{MAX_DB_RECORDS:,} dòng)</div>
+                    <div><b>Giờ:</b> {now_dt.strftime('%H:%M:%S - %d/%m/%Y')} &nbsp;&nbsp;|&nbsp;&nbsp;DB: {db_size_kb:,.1f} KB ({total_alerts:,}/{MAX_DB_RECORDS:,} dòng)</div>
                 </div>
             """, unsafe_allow_html=True)
 
@@ -284,7 +284,7 @@ if menu_selection == "Bảng Điều Khiển":
                         <div class="t-sub">Khung giờ: {telemetry['span_sub']}</div>
                     </div>
                     <div class="telemetry-card">
-                        <div class="t-label">⚡ Cường độ bắn đỉnh điểm (Peak)</div>
+                        <div class="t-label">Cường độ bắn đỉnh điểm</div>
                         <div class="t-value">{telemetry['peak_rate_str']}</div>
                         <div class="t-sub">{telemetry['recent_rate_str']}</div>
                     </div>
@@ -470,7 +470,7 @@ elif menu_selection == "Điều Tra":
         col_hunt1, col_hunt2 = st.columns([1, 1])
 
         with col_hunt1:
-            st.markdown("#### 🏆 Top 10 IP Tấn Công Mạnh Nhất")
+            st.markdown("####Top 10 IP Tấn Công Mạnh Nhất")
             top_ips = (
                 df.groupby('src_ip')
                 .size()
@@ -498,7 +498,7 @@ elif menu_selection == "Điều Tra":
             st.plotly_chart(fig_top, use_container_width=True)
 
         with col_hunt2:
-            st.markdown("#### ⚔️ Phân Bố Vũ Khí Theo Mức Độ Đe Dọa")
+            st.markdown("####Phân Bố Vũ Khí Theo Mức Độ Đe Dọa")
             weapon_stats = (
                 df.groupby(['attack_type', 'severity_vi'])
                 .size()
@@ -524,7 +524,7 @@ elif menu_selection == "Điều Tra":
             st.plotly_chart(fig_weapon, use_container_width=True)
 
         st.markdown("---")
-        st.markdown("#### 🕵️ Hồ Sơ Truy Vết Chi Tiết Từng IP (IP Forensics Profile)")
+        st.markdown("####Hồ Sơ Truy Vết Chi Tiết Từng IP (IP Forensics Profile)")
 
         ip_ranking = df['src_ip'].value_counts().index.tolist()
         selected_ip = st.selectbox(

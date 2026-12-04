@@ -1,10 +1,23 @@
+# ==========================================
+# Core IDS Sniffer & Pentest Engine
+# ==========================================
 scapy>=2.5.0
 numpy>=1.24.0
-pandas>=2.0.0
-scikit-learn>=1.3.0
 joblib>=1.3.0
+colorama>=0.4.6
+win10toast>=0.9; sys_platform == "win32"
+
+# ==========================================
+# SOC Dashboard (Streamlit & Visualization)
+# ==========================================
 streamlit>=1.30.0
 streamlit-option-menu>=0.3.6
+pandas>=2.0.0
 plotly>=5.18.0
-colorama>=0.4.6
-win10toast>=0.9
+
+# ==========================================
+# Model Training & Evaluation (Model/train-model-ids.ipynb)
+# ==========================================
+scikit-learn>=1.3.0
+matplotlib>=3.7.0
+seaborn>=0.12.0
