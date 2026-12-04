@@ -7,7 +7,7 @@ import numpy as np
 import joblib
 import warnings
 from collections import defaultdict
-from scapy.all import sniff, get_working_ifaces, conf
+from scapy.all import AsyncSniffer, get_working_ifaces, conf
 from scapy.layers.inet import IP, TCP, UDP
 from colorama import init, Fore, Style
 from win10toast import ToastNotifier
@@ -197,29 +197,22 @@ __main__.CustomLinearSVMClassifier = CustomLinearSVMClassifier
 
 
 def load_ai_model():
-    if os.path.exists(SVM_MODEL_PATH):
-        print(Fore.YELLOW + "CHỌN BỘ NÃO AI PHÂN LOẠI (13 ĐẶC TRƯNG - FROM SCRATCH):")
-        print(Fore.GREEN + "  [1] Custom Random Forest (RF_IDS_Multi.pkl - Độ chính xác 99.40%) [Mặc định]" + Fore.RESET)
-        print("  [2] Custom Linear SVM    (SVM_IDS_Multi.pkl - Độ chính xác 97.00%)")
-        m_choice = input(Fore.CYAN + "[?] Chọn mô hình AI (1-2, Mặc định = 1): ").strip()
-        chosen_path = SVM_MODEL_PATH if m_choice == '2' else RF_MODEL_PATH
-    else:
-        chosen_path = RF_MODEL_PATH
-
+    """Tự động nạp mặc định mô hình Custom Random Forest (13 đặc trưng) không cần tương tác."""
     try:
-        print(f"\n[*] Đang tải mô hình từ: {chosen_path}")
-        loaded_model = joblib.load(chosen_path)
+        print(f"[*] Đang tự động tải mô hình Random Forest từ: {RF_MODEL_PATH}")
+        loaded_model = joblib.load(RF_MODEL_PATH)
         loaded_model.n_jobs = 1
         print(Fore.GREEN + f"[+] Tải bộ não AI ({type(loaded_model).__name__} | 13 Đặc trưng) thành công!\n")
         return loaded_model
     except Exception as e:
-        print(Fore.RED + f"[!] LỖI: Không thể nạp file model tại '{chosen_path}'. Chi tiết: {e}")
+        print(Fore.RED + f"[!] LỖI: Không thể nạp file model tại '{RF_MODEL_PATH}'. Chi tiết: {e}")
         sys.exit(1)
 
 
 model = load_ai_model()
 
 # Lưu lịch sử cửa sổ trượt các tuple (timestamp_sec, payload_length)
+state_lock = threading.Lock()
 flow_history = defaultdict(list)
 MAX_HISTORY = 10
 LABELS_MULTI = {
@@ -274,7 +267,6 @@ def process_packet(packet):
         if src_ip in LOCAL_IPS and dst_ip not in LOCAL_IPS and dst_ip != '127.0.0.1':
             return
 
-        packet_counter += 1
         protocol = packet[IP].proto
 
         # Trích xuất độ dài Payload và cổng tầng Giao vận (khớp chuẩn CICFlowMeter / CIC-DDoS2019)
@@ -288,10 +280,6 @@ def process_packet(packet):
             length = len(packet[IP].payload)
             sport, dport = 0, 0
 
-        # Giải phóng bộ nhớ nếu số lượng luồng IP giả mạo vượt ngưỡng MAX_FLOWS
-        if len(flow_history) > MAX_FLOWS:
-            flow_history.clear()
-
         now_ts = float(getattr(packet, 'time', time.time()))
 
         # Gom luồng theo Dịch vụ đích (dst_ip, protocol, service_port) đối với luồng nghi vấn Flood/Amplification,
@@ -303,11 +291,15 @@ def process_packet(packet):
         else:
             flow_key = f"{src_ip}->{dst_ip}:{protocol}"
 
-        flow_history[flow_key].append((now_ts, length))
-        if len(flow_history[flow_key]) > MAX_HISTORY:
-            flow_history[flow_key].pop(0)
-
-        window = flow_history[flow_key]
+        with state_lock:
+            packet_counter += 1
+            current_packet_count = packet_counter
+            if len(flow_history) > MAX_FLOWS:
+                flow_history.clear()
+            flow_history[flow_key].append((now_ts, length))
+            if len(flow_history[flow_key]) > MAX_HISTORY:
+                flow_history[flow_key].pop(0)
+            window = list(flow_history[flow_key])
         lengths = [item[1] for item in window]
         timestamps = [item[0] for item in window]
 
@@ -371,12 +363,13 @@ def process_packet(packet):
                     prediction = 2
 
         if prediction != 0:
-            attack_counter += 1
             attack_name = LABELS_MULTI.get(prediction, "UNKNOWN")
             severity = "HIGH" if prediction in [3, 4] else "MEDIUM"
             now = time.time()
 
             with db_lock:
+                attack_counter += 1
+                current_attack_count = attack_counter
                 # Ghi log tấn công vào Database theo đúng múi giờ địa phương (localtime)
                 cursor.execute(
                     "INSERT INTO attack_logs (timestamp, src_ip, dst_ip, attack_type, severity) "
@@ -386,7 +379,7 @@ def process_packet(packet):
                 pending_commits += 1
 
                 # Tự động xoay vòng (Auto-Pruning): Mỗi 200 gói tấn công sẽ xóa bớt log cũ vượt ngưỡng MAX_DB_RECORDS
-                if attack_counter % 200 == 0:
+                if current_attack_count % 200 == 0:
                     cursor.execute(
                         "DELETE FROM attack_logs WHERE id <= (SELECT MAX(id) - ? FROM attack_logs)",
                         (MAX_DB_RECORDS,)
@@ -399,7 +392,7 @@ def process_packet(packet):
                     last_commit_time = now
 
             # In ra màn hình Terminal
-            print(Fore.RED + Style.BRIGHT + f"🚨 [{attack_counter}] TẤN CÔNG: {src_ip} -> {dst_ip} | {attack_name} [{severity}]")
+            print(Fore.RED + Style.BRIGHT + f"🚨 [{current_attack_count}] TẤN CÔNG: {src_ip} -> {dst_ip} | {attack_name} [{severity}]")
 
             # Bật cảnh báo Pop-up trên màn hình Desktop (Có giới hạn Cooldown chống treo luồng Win32)
             if severity == "HIGH" and (now - last_toast_time >= TOAST_COOLDOWN):
@@ -414,88 +407,72 @@ def process_packet(packet):
                 except Exception:
                     pass
         else:
-            if packet_counter % 50 == 0:
-                print(Fore.GREEN + f"[✓] Đã kiểm tra {packet_counter} gói tin (Trạng thái: SẠCH)...")
+            if current_packet_count % 50 == 0:
+                print(Fore.GREEN + f"[✓] Đã kiểm tra {current_packet_count} gói tin (Trạng thái: SẠCH)...")
     except Exception:
         pass
 
 
 # ==========================================
-# 4. CHỌN CARD MẠNG VÀ KÍCH HOẠT SNIFFER
+# 4. TỰ ĐỘNG KÍCH HOẠT SNIFFER ĐA LUỒNG TRÊN MỌI CARD MẠNG KHẢ DỤNG
 # ==========================================
-def select_interfaces():
+def get_active_interfaces():
+    """Tự động thu thập toàn bộ các card mạng đang hoạt động (Wi-Fi, LAN, VMware, Loopback) bỏ qua card ngắt kết nối 169.254.x.x."""
     ifaces = get_working_ifaces()
     if not ifaces:
-        return None
+        return []
 
-    # Tìm chính xác Card Wi-Fi/LAN thật (bỏ qua VMware, Virtual, Bluetooth, Tailscale và IP 169.254.x.x không kết nối)
-    lan_idx = 0
-    loop_idx = 0
-    for idx, iface in enumerate(ifaces, start=1):
+    active = []
+    for iface in ifaces:
         ip_addr = getattr(iface, 'ip', '') or ''
         desc = iface.description.lower()
-        if ip_addr == '127.0.0.1' or 'loopback' in desc:
-            loop_idx = idx
-        elif (
-            ip_addr
-            and not ip_addr.startswith('169.254.')
-            and not any(k in desc for k in ('vmware', 'virtual', 'bluetooth', 'tailscale', 'loopback'))
-        ):
-            lan_idx = idx
+        # Bỏ qua các card đang ngắt kết nối (APIPA 169.254.x.x) hoặc Bluetooth/Wi-Fi Direct để tránh lỗi mở driver
+        if ip_addr.startswith('169.254.') or any(k in desc for k in ('bluetooth', 'wi-fi direct')):
+            continue
+        if ip_addr or 'loopback' in desc:
+            active.append(iface)
 
-    # Chế độ [0] chỉ gộp đúng Card LAN/Wi-Fi thật + Card Loopback (tránh bị kẹt bởi các card ảo Tailscale/Bluetooth ngắt kết nối)
-    smart_pair = []
-    if lan_idx > 0:
-        smart_pair.append(ifaces[lan_idx - 1])
-    if loop_idx > 0:
-        smart_pair.append(ifaces[loop_idx - 1])
-    if not smart_pair:
-        smart_pair = [ifaces[0]]
+    return active if active else ifaces
 
-    print(Fore.YELLOW + "DANH SÁCH CARD MẠNG (NPCAP INTERFACES):")
-    print(Fore.GREEN + "  [0] Chế độ Kép Thông Minh: Card Wi-Fi/LAN chính + Card Loopback 127.0.0.1 [Mặc định]" + Fore.RESET)
-    for idx, iface in enumerate(ifaces, start=1):
-        ip_addr = getattr(iface, 'ip', '') or 'N/A'
-        if idx == lan_idx:
-            hint = Fore.CYAN + " <-- [Card Wi-Fi/LAN chính khi test 2 máy]" + Fore.RESET
-        elif idx == loop_idx:
-            hint = Fore.MAGENTA + " <-- [Card Loopback khi test Local 127.0.0.1]" + Fore.RESET
-        else:
-            hint = ""
-        print(f"  [{idx}] {iface.description} (IP: {ip_addr}){hint}")
 
-    if len(ifaces) == 1 and "Loopback" in ifaces[0].description:
-        print(Fore.RED + "\n[!] CẢNH BÁO: Npcap hiện chỉ nhìn thấy Card Loopback (127.0.0.1)!")
-        print(Fore.YELLOW + "    Nếu muốn bắt gói tin từ máy khác trong mạng LAN/Wi-Fi, hãy mở CMD/PowerShell")
-        print(Fore.YELLOW + "    với quyền Administrator và chạy: & \"C:\\Program Files\\Npcap\\NPFInstall.exe\" -r2\n")
+BPF_FILTER = "(tcp or udp) and not port 8501"
+active_ifaces = get_active_interfaces()
+sniffers = []
 
-    choice = input(Fore.CYAN + f"[?] Chọn card mạng cần giám sát (0-{len(ifaces)}, Mặc định = 0): ").strip()
-    if choice.isdigit():
-        idx = int(choice)
-        if 1 <= idx <= len(ifaces):
-            return ifaces[idx - 1]
-    return smart_pair if len(smart_pair) > 1 else smart_pair[0]
+if len(active_ifaces) == 1 and "Loopback" in active_ifaces[0].description:
+    print(Fore.RED + "[!] CẢNH BÁO: Npcap hiện chỉ nhìn thấy Card Loopback (127.0.0.1)!")
+    print(Fore.YELLOW + "    Nếu muốn bắt gói tin từ máy khác trong mạng LAN/Wi-Fi, hãy mở CMD/PowerShell")
+    print(Fore.YELLOW + "    với quyền Administrator và chạy: & \"C:\\Program Files\\Npcap\\NPFInstall.exe\" -r2\n")
 
+print(Fore.YELLOW + f"[*] Tự động kích hoạt chế độ giám sát đa luồng trên {len(active_ifaces)} card mạng đang hoạt động:")
+for idx, iface in enumerate(active_ifaces, start=1):
+    ip_addr = getattr(iface, 'ip', '') or 'N/A'
+    try:
+        # Mỗi card mạng chạy trên một luồng AsyncSniffer độc lập để không bao giờ gây trễ chéo nhau
+        sniffer = AsyncSniffer(iface=iface, filter=BPF_FILTER, prn=process_packet, store=False)
+        sniffer.start()
+        sniffers.append(sniffer)
+        print(Fore.GREEN + f"  [+] [{idx}] Đang lắng nghe: {iface.description} (IP: {ip_addr})")
+    except Exception as e:
+        print(Fore.YELLOW + f"  [-] [{idx}] Bỏ qua card không hỗ trợ bắt gói: {iface.description} ({e})")
+
+if not sniffers:
+    print(Fore.YELLOW + "[*] Khởi chạy lắng nghe trên card mạng mặc định của hệ thống...")
+    sniffer = AsyncSniffer(filter=BPF_FILTER, prn=process_packet, store=False)
+    sniffer.start()
+    sniffers.append(sniffer)
+
+print(Fore.CYAN + f"\n[*] Hệ thống AI-IDS đã sẵn sàng ({len(sniffers)} luồng lắng nghe | Bộ lọc: {BPF_FILTER}). Nhấn Ctrl+C để dừng.\n")
 
 try:
-    selected_iface = select_interfaces()
-    # Loại trừ cổng 8501 của Streamlit Dashboard để không bắt nhầm lưu lượng tự làm mới giao diện Web
-    BPF_FILTER = "(tcp or udp) and not port 8501"
-    if isinstance(selected_iface, list):
-        names = " + ".join(getattr(i, 'description', str(i)) for i in selected_iface)
-        iface_desc = f"Chế độ Kép ({names})"
-    elif selected_iface is not None:
-        iface_desc = getattr(selected_iface, 'description', str(selected_iface))
-    else:
-        iface_desc = "Mặc định"
-
-    print(Fore.CYAN + f"\n[*] Đang giám sát tốc độ cao trên: {iface_desc}")
-    print(Fore.CYAN + f"[*] Bộ lọc BPF: {BPF_FILTER}\n")
-    if selected_iface:
-        sniff(iface=selected_iface, filter=BPF_FILTER, prn=process_packet, store=False)
-    else:
-        sniff(filter=BPF_FILTER, prn=process_packet, store=False)
+    while True:
+        time.sleep(0.5)
 except KeyboardInterrupt:
+    for s in sniffers:
+        try:
+            s.stop()
+        except Exception:
+            pass
     with db_lock:
         conn.commit()
         conn.close()

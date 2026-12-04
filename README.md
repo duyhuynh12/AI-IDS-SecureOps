@@ -24,8 +24,8 @@ Phân loại chính xác **5 trạng thái lưu lượng mạng** (Kiểm địn
 * `4` — **LDAP Amplification (`HIGH`)**: Tấn công khuếch đại phản xạ cường độ cao qua giao thức LDAP (Port `389`).
 
 ### 2. Core IDS Sniffer (`backend/defender.py`)
-* **Chọn linh hoạt bộ não AI lúc khởi động**: Hỗ trợ chuyển đổi trực tiếp giữa `Custom Random Forest (99.40%)` và `Custom Linear SVM (97.00%)`.
-* **Chế độ Kép Thông Minh (`[0]` Mặc định)**: Tự động lọc bỏ các card ảo ngắt kết nối (`169.254.x.x`, Bluetooth, Tailscale...) và lắng nghe đồng thời trên **Card Wi-Fi/LAN chính + Card Loopback (`127.0.0.1`)**, giúp bắt được gói tin ở cả chế độ test 1 máy lẫn 2 máy mà không bị trễ.
+* **Khởi chạy tự động hoàn toàn (Zero-Prompt Auto-Start)**: Tự động nạp mặc định bộ não **Custom Random Forest (`Model/RF_IDS_Multi.pkl` — 99.40%)** và chạy ngay không cần nhập lựa chọn thủ công.
+* **Lắng nghe Đa Luồng Độc Lập trên mọi Card mạng hoạt động (`Multi-Threaded AsyncSniffer`)**: Tự động bỏ qua các card ảo ngắt kết nối (`169.254.x.x`, Bluetooth, Wi-Fi Direct) và mở 1 luồng bắt gói riêng biệt cho từng card đang hoạt động (**Wi-Fi, LAN, VMware VMnet, Loopback `127.0.0.1`**), đảm bảo bắt gói tin tức thời cả khi test 1 máy lẫn 2 máy mà không bị trễ chéo giữa các card.
 * **Kiểm duyệt Giao thức Tầng 4 (`Protocol Sanity Guard` & `Inbound Filter`)**: Loại bỏ lưu lượng tự gửi đi của máy phòng thủ, lọc bỏ cổng `8501` của Dashboard và các dịch vụ nền hợp lệ (`QUIC 443`, `DNS 53`, `mDNS 5353`, `SSDP 1900`, `DHCP`, `NTP`) để ngăn chặn báo động giả (False Positive).
 * **SQLite tốc độ cao (`WAL Mode` + Micro-Batch Commit)**: Gom nhóm commit theo chu kỳ `0.2s` (hoặc mỗi 50 gói) kèm luồng `background_db_flusher()`, lưu đúng giờ địa phương (`localtime`), tự động xoay vòng giữ tối đa `20.000` bản ghi mới nhất và giới hạn `5.000` luồng RAM chống tràn bộ nhớ khi bị giả mạo IP (`IP Spoofing`).
 * **Cảnh báo Desktop (`Windows Toast Notification`)**: Tự động bật Pop-up khi phát hiện tấn công mức độ `CAO` (có `Cooldown 10 giây` chống tràn luồng Win32).
@@ -119,8 +119,7 @@ Mở **3 cửa sổ Terminal với quyền Administrator**:
    ```powershell
    python backend/defender.py
    ```
-   * Chọn mô hình AI (`Enter` để dùng mặc định `[1] Custom Random Forest`).
-   * Chọn card mạng (`Enter` để dùng mặc định `[0] Chế độ Kép Thông Minh` hoặc nhập số thứ tự của `Software Loopback Interface 1`).
+   * Hệ thống sẽ tự động nạp mô hình **Custom Random Forest** và tự động lắng nghe đa luồng trên tất cả các card mạng đang hoạt động (gồm cả `Loopback 127.0.0.1`, `Wi-Fi/LAN` và `VMware`).
 
 2. **Terminal 2 — Khởi chạy SOC Dashboard (`backend/ids_dashboard.py`):**
    ```powershell
