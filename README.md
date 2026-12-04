@@ -46,12 +46,14 @@ Giao diện **Dark SOC Theme** cập nhật tự động mỗi 2 giây gồm 4 p
 * **Tự động nhận diện môi trường Local & 2 Máy**:
   * Tự khóa đúng card `Software Loopback Interface 1 (127.0.0.1)` khi test trên 1 máy.
   * Tự gợi ý card cùng dải mạng và bắn gói hỏi **ARP lấy Unicast MAC thật** của máy mục tiêu khi test 2 máy qua LAN/Wi-Fi (tránh bị Router Wi-Fi bóp băng thông gói Broadcast).
-* **5 chế độ vũ khí chuẩn hóa theo 13 đặc trưng**:
+* **7 chế độ kịch bản lưu lượng chuẩn hóa theo 13 đặc trưng**:
   * `[1]` TCP SYN Flood (`Protocol=6`, `flags="SA"`, `Len=6`)
   * `[2]` UDP Flood (`Protocol=17`, `dport=80`, `Len=310..390`)
   * `[3]` MSSQL Amplification (`Protocol=17`, `sport=1434`, `Len=410`)
   * `[4]` LDAP Amplification (`Protocol=17`, `sport=389`, `Len=1472`)
   * `[5]` **Tổng tấn công đa hướng (`Multi-Vector DDoS`)** — bắn trộn cả 4 loại theo từng chùm (`Micro-Bursts 20 gói`) để bảo toàn đặc trưng thời gian/tốc độ.
+  * `[6]` **Mô phỏng Thực tế (`Mixed Traffic`)** — trộn 50% Lưu lượng Sạch (`HTTPS 443`, `DNS 53`, `SSH 22`) xen kẽ 50% DDoS Đa hướng để kiểm chứng khả năng lọc tách chính xác.
+  * `[7]` **Kiểm thử Độ tin cậy (`Benign Only`)** — chỉ gửi 500 gói Lưu lượng Sạch hợp lệ để chứng minh tỷ lệ Báo động giả (`FPR = 0%`).
 
 ---
 

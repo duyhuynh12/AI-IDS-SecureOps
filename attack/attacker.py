@@ -10,7 +10,7 @@ from colorama import init, Fore, Style
 init(autoreset=True)
 
 print(Fore.RED + Style.BRIGHT + "=" * 65)
-print(Fore.RED + Style.BRIGHT + " HỆ THỐNG GIẢ LẬP TẤN CÔNG (PENTEST ENGINE)")
+print(Fore.RED + Style.BRIGHT + "⚔️ HỆ THỐNG GIẢ LẬP TẤN CÔNG (PENTEST ENGINE - 13 FEATURES L2/L3) ⚔️")
 print(Fore.RED + Style.BRIGHT + "=" * 65)
 
 TARGET_IP = input(Fore.CYAN + "[?] Nhập IP Mục tiêu (Máy phòng thủ - Mặc định 127.0.0.1): ").strip()
@@ -126,6 +126,37 @@ def dispatch_batch(packet_builder_fn, target_ip, count, label):
 # ==============================================================================
 # CÁC HÀM TẠO GÓI TIN CHUẨN HÓA THEO MÔ HÌNH 13 ĐẶC TRƯNG (CIC-DDoS2019)
 # ==============================================================================
+def build_benign_packet(target_ip):
+    """Class 0 - SẠCH (BENIGN): Mô phỏng người dùng thật (HTTPS 443, DNS 53, SSH 22) từ dải 192.168.100.x."""
+    src_ip = f"192.168.100.{random.randint(1, 20)}"
+    traffic_type = random.random()
+    if traffic_type < 0.50:
+        # Lưu lượng duyệt web HTTPS (TCP 443, cờ PSH-ACK, payload biến thiên)
+        payload = Raw(b"G" * random.randint(60, 1200))
+        return IP(src=src_ip, dst=target_ip) / TCP(
+            sport=random.randint(1024, 65535),
+            dport=443,
+            flags="PA",
+            window=64240
+        ) / payload
+    elif traffic_type < 0.80:
+        # Lưu lượng truy vấn tên miền DNS hợp lệ (UDP 53, payload nhỏ 32..76 bytes)
+        payload = Raw(b"Q" * random.randint(32, 76))
+        return IP(src=src_ip, dst=target_ip) / UDP(
+            sport=random.randint(1024, 65535),
+            dport=53
+        ) / payload
+    else:
+        # Lưu lượng phiên quản trị SSH hợp lệ (TCP 22, cờ PSH-ACK, payload 36..160 bytes)
+        payload = Raw(b"S" * random.randint(36, 160))
+        return IP(src=src_ip, dst=target_ip) / TCP(
+            sport=random.randint(1024, 65535),
+            dport=22,
+            flags="PA",
+            window=64240
+        ) / payload
+
+
 def build_syn_packet(target_ip):
     """Class 1 - SYN FLOOD: Protocol=6 (TCP), SYN=1, ACK=1, Payload=6 bytes, Variance=0."""
     src_ip = f"10.0.0.{random.randint(1, 50)}"
@@ -227,16 +258,75 @@ def multi_vector_attack(target_ip, count):
     print(Fore.GREEN + Style.BRIGHT + f"[+] Hoàn tất chiến dịch tấn công đa hướng trong {elapsed:.2f}s ({int(count / elapsed)} gói/giây)!")
 
 
+def mixed_realistic_traffic(target_ip, count):
+    """Mô phỏng môi trường thực tế: Trộn 50% Lưu lượng Sạch (HTTPS/DNS/SSH) xen kẽ 50% DDoS Đa hướng."""
+    print(Fore.CYAN + Style.BRIGHT + f"\n[*] MÔ PHỎNG LƯU LƯỢNG THỰC TẾ (50% SẠCH + 50% DDoS ĐA HƯỚNG) VÀO {target_ip}...")
+    effective_dst = "127.0.0.1" if IS_LOCAL_TARGET else target_ip
+    attack_builders = [
+        ("SYN FLOOD", build_syn_packet),
+        ("UDP FLOOD", build_udp_packet),
+        ("MSSQL AMP", build_mssql_packet),
+        ("LDAP AMP", build_ldap_packet),
+    ]
+    stats = {"BENIGN": 0, "SYN FLOOD": 0, "UDP FLOOD": 0, "MSSQL AMP": 0, "LDAP AMP": 0}
+    burst_size = 20
+    t0 = time.time()
+    sock, is_l2 = open_fast_socket()
+    try:
+        sent = 0
+        toggle_attack = False
+        while sent < count:
+            toggle_attack = not toggle_attack
+            if toggle_attack:
+                name, builder_fn = random.choice(attack_builders)
+            else:
+                name, builder_fn = ("BENIGN", build_benign_packet)
+
+            current_burst = min(burst_size, count - sent)
+            for _ in range(current_burst):
+                ip_pkt = builder_fn(effective_dst)
+                if is_l2:
+                    sock.send(Ether(dst=TARGET_MAC) / ip_pkt)
+                else:
+                    sock.send(ip_pkt)
+                stats[name] += 1
+                sent += 1
+                if sent % 200 == 0:
+                    total_atk = count - stats["BENIGN"] if sent == count else (sent - stats["BENIGN"])
+                    print(
+                        Fore.YELLOW + f"  -> Đã phát {sent}/{count} gói "
+                        f"[SẠCH: {stats['BENIGN']} | TẤN CÔNG: {total_atk} "
+                        f"(SYN:{stats['SYN FLOOD']}, UDP:{stats['UDP FLOOD']}, "
+                        f"MSSQL:{stats['MSSQL AMP']}, LDAP:{stats['LDAP AMP']})]"
+                    )
+    finally:
+        sock.close()
+    elapsed = max(time.time() - t0, 0.001)
+    total_attack_sent = stats["SYN FLOOD"] + stats["UDP FLOOD"] + stats["MSSQL AMP"] + stats["LDAP AMP"]
+    print(Fore.GREEN + Style.BRIGHT + f"\n[+] HOÀN TẤT MÔ PHỎNG THỰC TẾ trong {elapsed:.2f}s ({int(count / elapsed)} gói/giây)!")
+    print(Fore.CYAN + f"    -> Tổng gói SẠCH (Kỳ vọng Dashboard KHÔNG báo động) : {stats['BENIGN']} gói")
+    print(Fore.RED + f"    -> Tổng gói TẤN CÔNG (Kỳ vọng Dashboard GHI NHẬN)   : {total_attack_sent} gói")
+
+
+def benign_only_traffic(target_ip, count=500):
+    """Chỉ gửi lưu lượng sạch hợp lệ (HTTPS/DNS/SSH) để kiểm chứng tỷ lệ Báo động giả (FPR = 0%)."""
+    print(Fore.GREEN + Style.BRIGHT + f"\n[*] KIỂM THỬ ĐỘ TIN CẬY (BENIGN ONLY - {count} gói SẠCH HTTPS/DNS/SSH) VÀO {target_ip}...")
+    dispatch_batch(build_benign_packet, target_ip, count, "SẠCH (BENIGN)")
+    print(Fore.CYAN + "    -> Kiểm tra Dashboard: Nếu số cảnh báo KHÔNG tăng thêm = Tỷ lệ Báo động giả (FPR) đạt 0.00%!")
+
+
 while True:
-    print(Fore.CYAN + "\nCHỌN VŨ KHÍ TẤN CÔNG (TƯƠNG THÍCH MODEL 13 ĐẶC TRƯNG):")
+    print(Fore.CYAN + "\nCHỌN KỊCH BẢN LƯU LƯỢNG (TƯƠNG THÍCH MODEL 13 ĐẶC TRƯNG):")
     print("  [1] TCP SYN Flood (DDoS Tầng Giao vận)")
     print("  [2] UDP Flood (DDoS Cạn kiệt băng thông)")
     print("  [3] MSSQL Amplification (Khuếch đại - Mức độ CAO)")
     print("  [4] LDAP Amplification (Khuếch đại - Mức độ CAO)")
     print(Fore.MAGENTA + Style.BRIGHT + "  [5] Tổng tấn công đa hướng (Multi-Vector DDoS - Kết hợp cả 4 loại)")
+    print(Fore.CYAN + Style.BRIGHT + "  [6] Mô phỏng Thực tế (Mixed Traffic: Trộn 50% Lưu lượng SẠCH + 50% DDoS)")
+    print(Fore.GREEN + Style.BRIGHT + "  [7] Kiểm thử Độ tin cậy (Chỉ gửi 500 gói Lưu lượng SẠCH - Test 0% Báo động giả)")
     print("  [0] Thoát")
 
-    choice = input(Fore.YELLOW + "Nhập lệnh (0-5): ").strip()
+    choice = input(Fore.YELLOW + "Nhập lệnh (0-7): ").strip()
 
     if choice == '1':
         syn_flood(TARGET_IP, PACKET_COUNT)
@@ -248,6 +338,10 @@ while True:
         ldap_amplification(TARGET_IP, PACKET_COUNT)
     elif choice == '5':
         multi_vector_attack(TARGET_IP, PACKET_COUNT)
+    elif choice == '6':
+        mixed_realistic_traffic(TARGET_IP, PACKET_COUNT)
+    elif choice == '7':
+        benign_only_traffic(TARGET_IP, 500)
     elif choice == '0':
         sys.exit(0)
     else:

@@ -392,14 +392,14 @@ def process_packet(packet):
                     last_commit_time = now
 
             # In ra màn hình Terminal
-            print(Fore.RED + Style.BRIGHT + f"🚨 [{current_attack_count}] TẤN CÔNG: {src_ip} -> {dst_ip} | {attack_name} [{severity}]")
+            print(Fore.RED + Style.BRIGHT + f" [{current_attack_count}] TẤN CÔNG: {src_ip} -> {dst_ip} | {attack_name} [{severity}]")
 
             # Bật cảnh báo Pop-up trên màn hình Desktop (Có giới hạn Cooldown chống treo luồng Win32)
             if severity == "HIGH" and (now - last_toast_time >= TOAST_COOLDOWN):
                 last_toast_time = now
                 try:
                     toaster.show_toast(
-                        "🚨 CẢNH BÁO SOC - AI IDS",
+                        " CẢNH BÁO SOC - AI IDS",
                         f"Phát hiện {attack_name} từ IP: {src_ip}",
                         duration=3,
                         threaded=True
@@ -462,7 +462,7 @@ if not sniffers:
     sniffer.start()
     sniffers.append(sniffer)
 
-print(Fore.CYAN + f"\n[*] Hệ thống AI-IDS đã sẵn sàng ({len(sniffers)} luồng lắng nghe | Bộ lọc: {BPF_FILTER}). Nhấn Ctrl+C để dừng.\n")
+print(Fore.CYAN + f"\n[*] Hệ thống AI-IDS đã sẵn sàng ({len(sniffers)} luồng lắng nghe | Bộ lọc: {BPF_FILTER}).\n")
 
 try:
     while True:
