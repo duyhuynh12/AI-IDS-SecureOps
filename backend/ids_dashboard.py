@@ -470,7 +470,7 @@ elif menu_selection == "Điều Tra":
         col_hunt1, col_hunt2 = st.columns([1, 1])
 
         with col_hunt1:
-            st.markdown("####Top 10 IP Tấn Công Mạnh Nhất")
+            st.markdown("#### Top 10 IP Tấn Công Mạnh Nhất")
             top_ips = (
                 df.groupby('src_ip')
                 .size()
@@ -498,7 +498,7 @@ elif menu_selection == "Điều Tra":
             st.plotly_chart(fig_top, use_container_width=True)
 
         with col_hunt2:
-            st.markdown("####Phân Bố Vũ Khí Theo Mức Độ Đe Dọa")
+            st.markdown("#### Phân Bố Vũ Khí Theo Mức Độ Đe Dọa")
             weapon_stats = (
                 df.groupby(['attack_type', 'severity_vi'])
                 .size()
